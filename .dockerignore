@@ -1,0 +1,8 @@
+node_modules
+*.pdf
+*.json
+!package.json
+!package-lock.json
+*.png
+.env
+
