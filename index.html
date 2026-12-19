@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Free AI Website Agent-Readiness Audit | STALLIONi NET SOLUTIONS</title>
+  <style>
+    :root {
+      --navy: #0f172a;
+      --slate: #334155;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --bg: #f8fafc;
+      --accent: #0284c7;
+      --accent-hover: #0369a1;
+      --success-bg: #dcfce7;
+      --success-text: #166534;
+      --error-bg: #fee2e2;
+      --error-text: #991b1b;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--navy);
+      line-height: 1.6;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .card {
+      background: #ffffff;
+      width: 100%;
+      max-width: 520px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+
+    .card-header {
+      background: var(--navy);
+      color: #ffffff;
+      padding: 28px 32px;
+    }
+
+    .brand {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+      color: #38bdf8;
+      margin-bottom: 6px;
+    }
+
+    .card-header h1 {
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.3;
+      margin-bottom: 8px;
+    }
+
+    .card-header p {
+      font-size: 13.5px;
+      color: #cbd5e1;
+    }
+
+    .card-body {
+      padding: 28px 32px;
+    }
+
+    .form-group {
+      margin-bottom: 18px;
+    }
+
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--slate);
+      margin-bottom: 6px;
+    }
+
+    input[type="url"],
+    input[type="email"] {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 14.5px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      color: var(--navy);
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15);
+    }
+
+    button[type="submit"] {
+      width: 100%;
+      padding: 13px 18px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #ffffff;
+      background: var(--accent);
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    button[type="submit"]:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    button[type="submit"]:disabled {
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
+
+    .status-box {
+      display: none;
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+
+    .status-box.success {
+      display: block;
+      background: var(--success-bg);
+      color: var(--success-text);
+    }
+
+    .status-box.error {
+      display: block;
+      background: var(--error-bg);
+      color: var(--error-text);
+    }
+
+    .status-box.loading {
+      display: block;
+      background: #e0f2fe;
+      color: #075985;
+    }
+
+    .features {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+
+    .features-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+
+    .features ul {
+      list-style: none;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 12px;
+      font-size: 13px;
+      color: var(--slate);
+    }
+
+    .features li::before {
+      content: "✓";
+      color: var(--accent);
+      font-weight: 700;
+      margin-right: 6px;
+    }
+
+    .footer-note {
+      margin-top: 18px;
+      font-size: 11.5px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    @media (max-width: 480px) {
+      .card-header, .card-body { padding: 22px 20px; }
+      .features ul { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <main class="card">
+    <header class="card-header">
+      <div class="brand">STALLIONi NET SOLUTIONS</div>
+      <h1>Free AI Website Agent-Readiness Audit</h1>
+      <p>Check if ChatGPT, Gemini, Perplexity, and AI shopping agents can discover, read, and interact with your website.</p>
+    </header>
+
+    <div class="card-body">
+      <form id="audit-form" novalidate>
+        <div class="form-group">
+          <label for="site-url">Website URL</label>
+          <input
+            type="url"
+            id="site-url"
+            name="url"
+            placeholder="https://yourwebsite.com"
+            required
+            autocomplete="url"
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="user-email">Work Email (to receive the PDF report)</label>
+          <input
+            type="email"
+            id="user-email"
+            name="email"
+            placeholder="you@company.com"
+            required
+            autocomplete="email"
+          />
+        </div>
+
+        <button type="submit" id="submit-btn">
+          Get My Free PDF Report
+        </button>
+
+        <div id="audit-status" class="status-box" role="status" aria-live="polite"></div>
+      </form>
+
+      <div class="features">
+        <div class="features-title">What's Inside Your PDF Report</div>
+        <ul>
+          <li>AI Crawler &amp; Bot Access</li>
+          <li>Schema.org &amp; JSON-LD Check</li>
+          <li>WCAG Accessibility Scan</li>
+          <li>Prioritized Fix Roadmap</li>
+        </ul>
+      </div>
+
+      <p class="footer-note">
+        Automated baseline report delivered in 1–2 minutes. No credit card required.
+      </p>
+    </div>
+  </main>
+
+  <script>
+    // Replace with your live Render Web Service URL
+    const API_URL = 'https://agent-readiness-api.onrender.com/api/request-audit';
+
+    const form = document.getElementById('audit-form');
+    const submitBtn = document.getElementById('submit-btn');
+    const statusBox = document.getElementById('audit-status');
+
+    function setStatus(type, message) {
+      statusBox.className = `status-box ${type}`;
+      statusBox.textContent = message;
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const rawUrl = document.getElementById('site-url').value.trim();
+      const email = document.getElementById('user-email').value.trim();
+
+      if (!rawUrl || !email) {
+        setStatus('error', 'Please enter both a valid website URL and your email address.');
+        return;
+      }
+
+      // Auto-prepend https:// if the user typed "example.com"
+      const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Starting Audit...';
+      setStatus('loading', 'Connecting to the audit engine (may take up to 30 seconds if waking up)...');
+
+      try {
+        const res = await fetch('https://agent-readiness-api.onrender.com/api/request-audit', {
+
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, email }),
+        });
+
+        const data = await res.json();
+
+        if (res.ok && data.success) {
+          setStatus('success', data.message || 'Audit started! Check your inbox in 1–2 minutes for your PDF report.');
+          form.reset();
+        } else {
+          setStatus('error', data.error || 'Could not start the audit. Please check your inputs and try again.');
+        }
+      } catch (err) {
+        setStatus('error', 'Unable to reach the audit server right now. Please try again in a moment.');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Get My Free PDF Report';
+      }
+    });
+  </script>
+
+</body>
+</html>
+
