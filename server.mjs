@@ -1,23 +1,59 @@
 import express from 'express';
 import cors from 'cors';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { lookup } from 'dns/promises';
+import net from 'net';
 import fs from 'fs';
 import path from 'path';
 import { Resend } from 'resend';
 
 const execFileAsync = promisify(execFile);
+
+// ---------------------------------------------------------------------------
+// Configuration (set these as environment variables on Render)
+// ---------------------------------------------------------------------------
+//   RESEND_API_KEY   Resend API key (required to send reports)
+//   FROM_EMAIL       Sender on a domain verified in Resend, e.g.
+//                    "STALLIONi Audits <audits@stallioni.com>" (required)
+//   LEADS_EMAIL      Optional internal address that gets a BCC of every report
+//   ALLOWED_ORIGINS  Comma-separated sites allowed to call the API
+//                    (default: https://devapp.stallioni.com)
+//   TRUST_PROXY      Number of proxies in front of the app (default: 1 on Render)
+//   AUDIT_TIMEOUT_MS Max time for one audit run (default: 240000 = 4 minutes)
+const RESEND_API_KEY = process.env.RESEND_API_KEY;
+const FROM_EMAIL = process.env.FROM_EMAIL;
+const LEADS_EMAIL = process.env.LEADS_EMAIL;
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://devapp.stallioni.com')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const TRUST_PROXY = Number(process.env.TRUST_PROXY ?? 1);
+const AUDIT_TIMEOUT_MS = Number(process.env.AUDIT_TIMEOUT_MS) || 240000;
+
+// Don't crash on startup when email isn't configured: `new Resend()` throws without a key,
+// which kept the service from ever listening. Start anyway and refuse audits with a clear error.
+const resend = RESEND_API_KEY ? new Resend(RESEND_API_KEY) : null;
+const emailConfigured = Boolean(resend && FROM_EMAIL);
+if (!RESEND_API_KEY) console.error('[Config] RESEND_API_KEY is not set: audit requests will be refused.');
+if (!FROM_EMAIL) console.error('[Config] FROM_EMAIL is not set: audit requests will be refused.');
+
 const app = express();
-const resend = new Resend(process.env.RESEND_API_KEY);
 
-app.use(cors()); // In production, restrict to your website domain
-app.use(express.json());
+// Render (and Cloudflare in front of it) proxy every request. Without this, every visitor
+// appears to have the proxy's IP, so the rate limit below would be shared by all visitors.
+app.set('trust proxy', TRUST_PROXY);
 
-// Rate limit: max 3 audits per IP per hour
+app.use(cors({ origin: ALLOWED_ORIGINS, methods: ['POST', 'OPTIONS'] }));
+app.use(express.json({ limit: '10kb' }));
+
+// Rate limit: max 3 audits per visitor IP per hour
 const auditLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 3,
+  limit: 3,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
   message: { error: 'Too many audit requests. Please try again in an hour.' },
 });
 
@@ -25,25 +61,93 @@ const auditLimiter = rateLimit({
 const jobQueue = [];
 let isProcessing = false;
 
-// Basic SSRF protection: block localhost and private IPs
-function isSafePublicUrl(rawUrl) {
+// ---------------------------------------------------------------------------
+// SSRF protection: only audit hosts that resolve to public IP addresses
+// ---------------------------------------------------------------------------
+const blockedRanges = new net.BlockList();
+for (const [addr, prefix] of [
+  ['0.0.0.0', 8], // "this" network
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // carrier-grade NAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local / cloud metadata
+  ['172.16.0.0', 12], // private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved + broadcast
+]) {
+  blockedRanges.addSubnet(addr, prefix, 'ipv4');
+}
+for (const [addr, prefix] of [
+  ['::', 128], // unspecified
+  ['::1', 128], // loopback
+  ['fc00::', 7], // unique local
+  ['fe80::', 10], // link-local
+  ['ff00::', 8], // multicast
+]) {
+  blockedRanges.addSubnet(addr, prefix, 'ipv6');
+}
+
+function isBlockedIp(ip) {
+  const family = net.isIP(ip);
+  if (family === 4) return blockedRanges.check(ip, 'ipv4');
+  if (family === 6) {
+    // IPv4-mapped IPv6 (::ffff:10.0.0.1) must be checked as IPv4
+    const mapped = ip.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return blockedRanges.check(mapped[1], 'ipv4');
+    return blockedRanges.check(ip, 'ipv6');
+  }
+  return true;
+}
+
+async function toSafePublicUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > 2048) return null;
+  let parsed;
   try {
-    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
-    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host.startsWith('127.') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      host.endsWith('.local')
-    ) {
-      return false;
-    }
-    return parsed.href;
+    parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
   } catch {
-    return false;
+    return null;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return null;
+  }
+  // Bare IP addresses are checked directly; names are resolved and every address must be public.
+  if (net.isIP(host)) return isBlockedIp(host) ? null : parsed.href;
+  try {
+    const addresses = await lookup(host, { all: true, verbatim: true });
+    if (addresses.length === 0 || addresses.some((a) => isBlockedIp(a.address))) return null;
+  } catch {
+    return null; // domain doesn't resolve
+  }
+  return parsed.href;
+}
+
+// ---------------------------------------------------------------------------
+// Background worker
+// ---------------------------------------------------------------------------
+async function sendFailureEmail(email, domain) {
+  try {
+    await resend.emails.send({
+      from: FROM_EMAIL,
+      to: [email],
+      ...(LEADS_EMAIL ? { bcc: [LEADS_EMAIL] } : {}),
+      subject: `We couldn't complete the automated audit for ${domain}`,
+      html: `
+        <p>Hi,</p>
+        <p>Our automated <strong>AI Website Agent-Readiness</strong> scanner couldn't finish checking <strong>${domain}</strong>.
+        This often happens when a site blocks automated visitors, which AI agents may run into as well.</p>
+        <p>Reply to this email and <strong>STALLIONi NET SOLUTIONS</strong> will run a manual review for you.</p>
+      `,
+    });
+    console.log(`[Worker] Failure notice emailed to ${email}`);
+  } catch (err) {
+    console.error(`[Worker] Could not send failure notice to ${email}:`, err.message);
   }
 }
 
@@ -58,34 +162,37 @@ async function processQueue() {
   const jsonPath = path.resolve(`${safeName}-audit.json`);
 
   try {
-    console.log(`[Worker] Starting audit for ${url} (${email})`);
-    await execFileAsync('node', ['audit-and-report.mjs', url], { timeout: 90000 });
+    console.log(`[Worker] Starting audit for ${url} (${email}); ${jobQueue.length} more queued`);
+    await execFileAsync('node', ['audit-and-report.mjs', url], { timeout: AUDIT_TIMEOUT_MS });
 
-    if (fs.existsSync(pdfPath)) {
-      const pdfBuffer = fs.readFileSync(pdfPath);
-
-      await resend.emails.send({
-        from: 'STALLIONi Audits <audits@yourdomain.com>', // Use your verified domain
-        to: [email],
-        bcc: ['leads@yourdomain.com'], // Capture the lead internally
-        subject: `Your AI Website Agent-Readiness Report: ${domain}`,
-        html: `
-          <p>Hi,</p>
-          <p>Your automated <strong>AI Website Agent-Readiness Report</strong> for <strong>${domain}</strong> is attached.</p>
-          <p>Want a full manual customer-journey test and implementation plan? Reply to this email to book a 15-minute review with <strong>STALLIONi NET SOLUTIONS</strong>.</p>
-        `,
-        attachments: [
-          {
-            filename: `${safeName}-agent-readiness-report.pdf`,
-            content: pdfBuffer,
-          },
-        ],
-      });
-      console.log(`[Worker] Report emailed to ${email}`);
+    if (!fs.existsSync(pdfPath)) {
+      throw new Error('Audit finished but no PDF report was produced');
     }
+    const pdfBuffer = fs.readFileSync(pdfPath);
+
+    const { error } = await resend.emails.send({
+      from: FROM_EMAIL,
+      to: [email],
+      ...(LEADS_EMAIL ? { bcc: [LEADS_EMAIL] } : {}), // Capture the lead internally
+      subject: `Your AI Website Agent-Readiness Report: ${domain}`,
+      html: `
+        <p>Hi,</p>
+        <p>Your automated <strong>AI Website Agent-Readiness Report</strong> for <strong>${domain}</strong> is attached.</p>
+        <p>Want a full manual customer-journey test and implementation plan? Reply to this email to book a 15-minute review with <strong>STALLIONi NET SOLUTIONS</strong>.</p>
+      `,
+      attachments: [
+        {
+          filename: `${safeName}-agent-readiness-report.pdf`,
+          content: pdfBuffer,
+        },
+      ],
+    });
+    // The Resend SDK reports API errors (e.g. unverified sender domain) in the result instead of throwing
+    if (error) throw new Error(`Resend rejected the report email: ${error.message || JSON.stringify(error)}`);
+    console.log(`[Worker] Report emailed to ${email}`);
   } catch (err) {
-    console.error(`[Worker] Failed for ${url}:`, err.message);
-    // Optional: send a polite email explaining the site blocked automated access (great sales hook!)
+    console.error(`[Worker] Failed for ${url}:`, err.killed ? `audit timed out after ${AUDIT_TIMEOUT_MS} ms` : err.message);
+    if (!/Resend rejected/.test(err.message)) await sendFailureEmail(email, domain);
   } finally {
     // Clean up temporary files
     if (fs.existsSync(pdfPath)) fs.unlinkSync(pdfPath);
@@ -95,17 +202,30 @@ async function processQueue() {
   }
 }
 
-app.post('/api/request-audit', auditLimiter, (req, res) => {
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+// Health check for Render and for quick manual checks
+app.get('/health', (req, res) => {
+  res.json({ ok: true, emailConfigured, queued: jobQueue.length, processing: isProcessing });
+});
+
+app.post('/api/request-audit', auditLimiter, async (req, res) => {
+  if (!emailConfigured) {
+    return res.status(503).json({ error: 'The audit service is not fully set up yet. Please try again later.' });
+  }
+
   const { url, email } = req.body || {};
-  const safeUrl = isSafePublicUrl(url || '');
+  const safeUrl = await toSafePublicUrl(url);
 
   if (!safeUrl) {
     return res.status(400).json({ error: 'Please enter a valid public website URL.' });
   }
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
 
+  console.log(`[API] Audit requested for ${safeUrl} from ${req.ip}`);
   jobQueue.push({ url: safeUrl, email });
   processQueue();
 
@@ -115,6 +235,14 @@ app.post('/api/request-audit', auditLimiter, (req, res) => {
   });
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Audit API running on port ${PORT}`));
+// Return JSON (not an HTML error page) for bad request bodies, so the form can show the message
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  res.status(status).json({ error: status < 500 ? 'Invalid request.' : 'Something went wrong. Please try again.' });
+});
 
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () =>
+  console.log(`Audit API running on port ${PORT}; allowed origins: ${ALLOWED_ORIGINS.join(', ')}; email configured: ${emailConfigured}`)
+);
