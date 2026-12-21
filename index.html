@@ -260,7 +260,7 @@
 
   <script>
     // Replace with your live Render Web Service URL
-    const API_URL = 'https://agent-readiness-api.onrender.com/api/request-audit';
+    const API_URL = 'https://agent-readiness-api-rlub.onrender.com/api/request-audit';
 
     const form = document.getElementById('audit-form');
     const submitBtn = document.getElementById('submit-btn');
@@ -269,6 +269,24 @@
     function setStatus(type, message) {
       statusBox.className = `status-box ${type}`;
       statusBox.textContent = message;
+    }
+
+    // A public website: http(s), a real-looking domain with a TLD (no localhost or bare IPs), no login details
+    function isValidWebsiteUrl(value) {
+      let parsed;
+      try {
+        parsed = new URL(value);
+      } catch {
+        return false;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (parsed.username || parsed.password) return false;
+      return /^([a-z0-9](-*[a-z0-9])*\.)+([a-z]{2,}|xn--[a-z0-9-]+)$/i.test(parsed.hostname);
+    }
+
+    // Basic shape check: something@domain.tld, no spaces
+    function isValidEmail(value) {
+      return value.length <= 254 && /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)*\.[a-z]{2,}$/i.test(value);
     }
 
     form.addEventListener('submit', async (e) => {
@@ -285,16 +303,30 @@
       // Auto-prepend https:// if the user typed "example.com"
       const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
 
+      if (!isValidWebsiteUrl(url)) {
+        setStatus('error', 'Please enter a valid website address, like https://yourwebsite.com.');
+        return;
+      }
+
+      if (!isValidEmail(email)) {
+        setStatus('error', 'Please enter a valid email address, like you@company.com.');
+        return;
+      }
+
       submitBtn.disabled = true;
       submitBtn.textContent = 'Starting Audit...';
       setStatus('loading', 'Connecting to the audit engine (may take up to 30 seconds if waking up)...');
 
-      try {
-        const res = await fetch('https://agent-readiness-api.onrender.com/api/request-audit', {
+      // Give up after 60 seconds so a dead server doesn't leave the form stuck loading
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 60000);
 
+      try {
+        const res = await fetch(API_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url, email }),
+          signal: controller.signal,
         });
 
         const data = await res.json();
@@ -306,8 +338,13 @@
           setStatus('error', data.error || 'Could not start the audit. Please check your inputs and try again.');
         }
       } catch (err) {
-        setStatus('error', 'Unable to reach the audit server right now. Please try again in a moment.');
+        if (err.name === 'AbortError') {
+          setStatus('error', 'The audit server took too long to respond. Please try again in a minute.');
+        } else {
+          setStatus('error', 'Unable to reach the audit server right now. Please try again in a moment.');
+        }
       } finally {
+        clearTimeout(timeoutId);
         submitBtn.disabled = false;
         submitBtn.textContent = 'Get My Free PDF Report';
       }
