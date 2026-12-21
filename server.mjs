@@ -18,6 +18,7 @@ const execFileAsync = promisify(execFile);
 //   FROM_EMAIL       Sender on a domain verified in Resend, e.g.
 //                    "STALLIONi Audits <audits@stallioni.com>" (required)
 //   LEADS_EMAIL      Optional internal address that gets a BCC of every report
+//   REPLY_TO_EMAIL   Optional address that receives customer replies (e.g. a team inbox)
 //   ALLOWED_ORIGINS  Comma-separated sites allowed to call the API
 //                    (default: https://devapp.stallioni.com)
 //   TRUST_PROXY      Number of proxies in front of the app (default: 1 on Render)
@@ -25,6 +26,7 @@ const execFileAsync = promisify(execFile);
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const FROM_EMAIL = process.env.FROM_EMAIL;
 const LEADS_EMAIL = process.env.LEADS_EMAIL;
+const REPLY_TO_EMAIL = process.env.REPLY_TO_EMAIL;
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://devapp.stallioni.com')
   .split(',')
   .map((o) => o.trim())
@@ -137,6 +139,7 @@ async function sendFailureEmail(email, domain) {
       from: FROM_EMAIL,
       to: [email],
       ...(LEADS_EMAIL ? { bcc: [LEADS_EMAIL] } : {}),
+      ...(REPLY_TO_EMAIL ? { replyTo: REPLY_TO_EMAIL } : {}),
       subject: `We couldn't complete the automated audit for ${domain}`,
       html: `
         <p>Hi,</p>
@@ -174,6 +177,7 @@ async function processQueue() {
       from: FROM_EMAIL,
       to: [email],
       ...(LEADS_EMAIL ? { bcc: [LEADS_EMAIL] } : {}), // Capture the lead internally
+      ...(REPLY_TO_EMAIL ? { replyTo: REPLY_TO_EMAIL } : {}), // Customer replies go to the team inbox
       subject: `Your AI Website Agent-Readiness Report: ${domain}`,
       html: `
         <p>Hi,</p>
