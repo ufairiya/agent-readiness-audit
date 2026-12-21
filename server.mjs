@@ -21,7 +21,9 @@ const execFileAsync = promisify(execFile);
 //   REPLY_TO_EMAIL   Optional address that receives customer replies (e.g. a team inbox)
 //   ALLOWED_ORIGINS  Comma-separated sites allowed to call the API
 //                    (default: https://devapp.stallioni.com)
-//   TRUST_PROXY      Number of proxies in front of the app (default: 1 on Render)
+//   TRUST_PROXY      Which proxies to trust for the visitor's IP: a hop count (e.g. 2) or
+//                    Express subnet names/CIDRs (default: loopback, linklocal, uniquelocal,
+//                    i.e. skip Render's internal 10.x proxies)
 //   AUDIT_TIMEOUT_MS Max time for one audit run (default: 240000 = 4 minutes)
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const FROM_EMAIL = process.env.FROM_EMAIL;
@@ -31,7 +33,10 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://devapp.stallion
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
-const TRUST_PROXY = Number(process.env.TRUST_PROXY ?? 1);
+// Render passes requests through internal proxies on private 10.x addresses, so trusting a
+// fixed count of 1 left req.ip as a Render address. Trusting private ranges skips all of them.
+const TRUST_PROXY_RAW = (process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal').trim();
+const TRUST_PROXY = /^\d+$/.test(TRUST_PROXY_RAW) ? Number(TRUST_PROXY_RAW) : TRUST_PROXY_RAW;
 const AUDIT_TIMEOUT_MS = Number(process.env.AUDIT_TIMEOUT_MS) || 240000;
 
 // Don't crash on startup when email isn't configured: `new Resend()` throws without a key,
@@ -229,7 +234,8 @@ app.post('/api/request-audit', auditLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
 
-  console.log(`[API] Audit requested for ${safeUrl} from ${req.ip}`);
+  // The forwarded chain is logged so the proxy setting can be checked against real traffic
+  console.log(`[API] Audit requested for ${safeUrl} from ${req.ip} (forwarded chain: ${req.headers['x-forwarded-for'] || 'none'})`);
   jobQueue.push({ url: safeUrl, email });
   processQueue();
 
@@ -248,5 +254,5 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>
-  console.log(`Audit API running on port ${PORT}; allowed origins: ${ALLOWED_ORIGINS.join(', ')}; email configured: ${emailConfigured}`)
+  console.log(`Audit API running on port ${PORT}; allowed origins: ${ALLOWED_ORIGINS.join(', ')}; trust proxy: ${TRUST_PROXY}; email configured: ${emailConfigured}`)
 );
