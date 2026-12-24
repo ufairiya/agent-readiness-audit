@@ -22,8 +22,8 @@ const execFileAsync = promisify(execFile);
 //   ALLOWED_ORIGINS  Comma-separated sites allowed to call the API
 //                    (default: https://devapp.stallioni.com)
 //   TRUST_PROXY      Which proxies to trust for the visitor's IP: a hop count (e.g. 2) or
-//                    Express subnet names/CIDRs (default: loopback, linklocal, uniquelocal,
-//                    i.e. skip Render's internal 10.x proxies)
+//                    Express subnet names/CIDRs, plus "cloudflare" for Cloudflare's ranges
+//                    (default: loopback, linklocal, uniquelocal, cloudflare)
 //   AUDIT_TIMEOUT_MS Max time for one audit run (default: 240000 = 4 minutes)
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const FROM_EMAIL = process.env.FROM_EMAIL;
@@ -33,10 +33,24 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://devapp.stallion
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
-// Render passes requests through internal proxies on private 10.x addresses, so trusting a
-// fixed count of 1 left req.ip as a Render address. Trusting private ranges skips all of them.
-const TRUST_PROXY_RAW = (process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal').trim();
-const TRUST_PROXY = /^\d+$/.test(TRUST_PROXY_RAW) ? Number(TRUST_PROXY_RAW) : TRUST_PROXY_RAW;
+// Cloudflare's published proxy ranges (https://www.cloudflare.com/ips/, checked 2026-12-24)
+const CLOUDFLARE_RANGES = [
+  '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+  '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+  '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+  '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32',
+  '2a06:98c0::/29', '2c0f:f248::/32',
+];
+// A request arrives as visitor -> Cloudflare (public IP) -> Render's internal proxies (10.x).
+// Both proxy layers must be trusted, or req.ip is a Cloudflare address shared by many visitors.
+// Express takes the last address that isn't trusted, so a faked X-Forwarded-For entry is ignored.
+const TRUST_PROXY_RAW = (process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal, cloudflare').trim();
+const TRUST_PROXY = /^\d+$/.test(TRUST_PROXY_RAW)
+  ? Number(TRUST_PROXY_RAW)
+  : TRUST_PROXY_RAW.split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .flatMap((p) => (p.toLowerCase() === 'cloudflare' ? CLOUDFLARE_RANGES : [p]));
 const AUDIT_TIMEOUT_MS = Number(process.env.AUDIT_TIMEOUT_MS) || 240000;
 
 // Don't crash on startup when email isn't configured: `new Resend()` throws without a key,
@@ -254,5 +268,5 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>
-  console.log(`Audit API running on port ${PORT}; allowed origins: ${ALLOWED_ORIGINS.join(', ')}; trust proxy: ${TRUST_PROXY}; email configured: ${emailConfigured}`)
+  console.log(`Audit API running on port ${PORT}; allowed origins: ${ALLOWED_ORIGINS.join(', ')}; trust proxy: ${TRUST_PROXY_RAW}; email configured: ${emailConfigured}`)
 );
