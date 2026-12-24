@@ -263,7 +263,8 @@ let understanding = 0;
 if (pageTitle) understanding += 5;
 if (metaDescription) understanding += 3;
 if (h1Count === 1) understanding += 4;
-if (schemas.length > 0 && !schemas.includes('Invalid JSON-LD')) understanding += 6;
+const hasInvalidSchema = schemas.includes('Invalid JSON-LD');
+if (schemas.length > 0 && !hasInvalidSchema) understanding += 6;
 if (llmsRes.ok) understanding += 2;
 
 const seriousAxe = axeViolations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
@@ -298,10 +299,11 @@ const AXE_ADVICE = {
 };
 const MAX_AXE_RECOMMENDATIONS = 5;
 
-// Leave out rules already covered by the P1 label checks, so one problem isn't listed twice
+// Leave out rules already covered by the title and label checks, so one problem isn't listed twice
 const axeToRecommend = seriousAxe
   .filter((v) => !(unlabeledInputs > 0 && ['label', 'select-name'].includes(v.id)))
   .filter((v) => !(unlabeledButtons > 0 && v.id === 'button-name'))
+  .filter((v) => !(!pageTitle && v.id === 'document-title'))
   .sort((a, b) => (b.impact === 'critical') - (a.impact === 'critical') || b.nodes - a.nodes);
 
 // Build prioritized recommendations automatically
@@ -310,6 +312,11 @@ if (!isHttps) recommendations.push({ p: 'P1', issue: 'Site not served over HTTPS
 if (blockedBots.length > 0) recommendations.push({ p: 'P1', issue: `AI Crawlers blocked in robots.txt (${blockedBots.join(', ')})`, fix: 'Review robots.txt and Cloudflare WAF rules to allow verified AI search bots.' });
 if (unlabeledButtons > 0) recommendations.push({ p: 'P1', issue: `${unlabeledButtons} unlabeled button(s) detected`, fix: 'Add descriptive text or aria-label attributes so AI agents can identify clickable controls.' });
 if (unlabeledInputs > 0) recommendations.push({ p: 'P1', issue: `${unlabeledInputs} form input(s) missing labels`, fix: 'Associate every input with a <label for="..."> or aria-label for reliable form completion.' });
+if (!pageTitle) recommendations.push({ p: 'P2', issue: 'Page title missing', fix: 'Add a short, descriptive <title> that names the page and the business.' });
+if (!metaDescription) recommendations.push({ p: 'P2', issue: 'Meta description missing', fix: 'Add a <meta name="description"> that sums up the page in one or two sentences.' });
+if (h1Count !== 1) recommendations.push({ p: 'P2', issue: h1Count === 0 ? 'No main heading (H1) found' : `${h1Count} main headings (H1) found`, fix: 'Use exactly one <h1> that states what the page is about, and <h2> or lower for other headings.' });
+if (hasInvalidSchema) recommendations.push({ p: 'P2', issue: 'Invalid JSON-LD structured data', fix: 'Fix the JSON syntax errors in the page\'s <script type="application/ld+json"> blocks, then check them at validator.schema.org.' });
+if (!robotsRes.ok) recommendations.push({ p: 'P2', issue: 'robots.txt not found at /robots.txt', fix: 'Add a robots.txt file at the site root that allows trusted crawlers and lists your sitemap.' });
 if (schemas.length === 0) recommendations.push({ p: 'P2', issue: 'No JSON-LD structured data found', fix: 'Implement Schema.org markup (Organization, Product, Service, or LocalBusiness).' });
 if (!sitemapRes.ok) recommendations.push({ p: 'P2', issue: 'XML Sitemap not found at /sitemap.xml', fix: 'Generate and submit a valid XML sitemap for crawler discovery.' });
 const listedAxe = axeToRecommend.slice(0, MAX_AXE_RECOMMENDATIONS);
@@ -321,6 +328,7 @@ if (axeToRecommend.length > MAX_AXE_RECOMMENDATIONS) {
   const extra = axeToRecommend.length - MAX_AXE_RECOMMENDATIONS;
   recommendations.push({ p: 'P2', issue: `${extra} more serious/critical accessibility issue${extra === 1 ? '' : 's'}`, fix: 'Resolve the remaining high-impact issues found by the accessibility scan (section 3).' });
 }
+if (!canonical) recommendations.push({ p: 'P3', issue: 'Canonical URL missing', fix: 'Add <link rel="canonical" href="..."> with the page\'s preferred address to avoid duplicate versions.' });
 if (!llmsRes.ok) recommendations.push({ p: 'P3', issue: 'No /llms.txt index found', fix: 'Add an optional /llms.txt file summarizing core services, pricing, and policies for AI agents.' });
 if (imagesMissingAlt > 0 && !listedAxe.some((v) => v.id === 'image-alt')) recommendations.push({ p: 'P3', issue: `${imagesMissingAlt} image(s) missing alt attributes`, fix: 'Add concise alt text to informative images and empty alt="" to decorative ones.' });
 
@@ -398,7 +406,7 @@ const html = `<!DOCTYPE html>
   .p1 { color: #b91c1c; font-weight: 700; }
   .p2 { color: #b45309; font-weight: 700; }
   .p3 { color: #1d4ed8; font-weight: 700; }
-  .screenshot { display: block; width: 85%; border: 1px solid #cbd5e1; border-radius: 6px; margin: 8px auto 0; }
+  .screenshot { display: block; width: var(--shot-width, 85%); border: 1px solid #cbd5e1; border-radius: 6px; margin: 8px auto 0; }
   .keep-together { break-inside: avoid; }
   .footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 10px; color: #64748b; text-align: center; }
 </style>
@@ -464,7 +472,7 @@ const html = `<!DOCTYPE html>
       <tr><td>Meta Description</td><td>${badge(Boolean(metaDescription))}</td><td>${esc(metaDescription || 'Missing')}</td></tr>
       <tr><td>Primary Heading (H1)</td><td>${badge(h1Count === 1, 'Optimal', 'Review')}</td><td>${h1Count} H1 tag(s) found</td></tr>
       <tr><td>Canonical URL</td><td>${badge(Boolean(canonical), 'Present', 'Missing')}</td><td>${esc(canonical || 'Not specified')}</td></tr>
-      <tr><td>Schema.org (JSON-LD)</td><td>${badge(schemas.length > 0)}</td><td>${schemas.length ? esc(schemas.join(', ')) : 'No structured data detected'}</td></tr>
+      <tr><td>Schema.org (JSON-LD)</td><td>${badge(schemas.length > 0 && !hasInvalidSchema)}</td><td>${schemas.length ? esc(schemas.join(', ')) : 'No structured data detected'}</td></tr>
     </table>
 
     <div class="keep-together">
@@ -534,12 +542,34 @@ const html = `<!DOCTYPE html>
 const pdfPath = path.resolve(`${safeName}-agent-readiness-report.pdf`);
 const pdfPage = await browser.newPage();
 await pdfPage.setContent(html, { waitUntil: 'networkidle' });
-await pdfPage.pdf({
-  path: pdfPath,
-  format: 'A4',
-  printBackground: true,
-  margin: { top: '12mm', bottom: '12mm', left: '0mm', right: '0mm' },
-});
+async function renderPdf(shotWidth) {
+  await pdfPage.evaluate((w) => document.documentElement.style.setProperty('--shot-width', w), shotWidth);
+  const buffer = await pdfPage.pdf({
+    format: 'A4',
+    printBackground: true,
+    margin: { top: '12mm', bottom: '12mm', left: '0mm', right: '0mm' },
+  });
+  const pages = (buffer.toString('latin1').match(/\/Type\s*\/Page\b/g) || []).length;
+  return { buffer, pages };
+}
+
+// If the screenshot doesn't fit on the current page it moves to the next one and leaves a gap.
+// Shrink it only when that saves a page, and then only as much as needed.
+let pdf = await renderPdf('85%');
+if (screenshotBase64) {
+  const smallest = await renderPdf('45%');
+  if (smallest.pages < pdf.pages) {
+    pdf = smallest;
+    for (const width of ['70%', '57%']) {
+      const attempt = await renderPdf(width);
+      if (attempt.pages === smallest.pages) {
+        pdf = attempt;
+        break;
+      }
+    }
+  }
+}
+fs.writeFileSync(pdfPath, pdf.buffer);
 
 await browser.close();
 
