@@ -181,6 +181,9 @@ try {
       document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), select, textarea')
     );
     const badInputs = inputs.filter((inp) => {
+      // Skip fields that visitors and assistive tech never reach (e.g. anti-spam honeypots).
+      // Opacity and off-screen position are not reasons to skip: accessible custom controls use both.
+      if (inp.closest('[aria-hidden="true"]') || !inp.checkVisibility({ visibilityProperty: true })) return false;
       const id = inp.getAttribute('id');
       const hasLabel = id && document.querySelector(`label[for="${CSS.escape(id)}"]`);
       const wrapped = inp.closest('label');
@@ -212,6 +215,7 @@ try {
     id: v.id,
     impact: v.impact || 'moderate',
     help: v.help,
+    helpUrl: (v.helpUrl || '').split('?')[0],
     nodes: v.nodes.length,
   }));
 } catch (err) {
@@ -235,7 +239,8 @@ if (h1Count === 1) understanding += 4;
 if (schemas.length > 0 && !schemas.includes('Invalid JSON-LD')) understanding += 6;
 if (llmsRes.ok) understanding += 2;
 
-const criticalAxe = axeViolations.filter((v) => v.impact === 'critical' || v.impact === 'serious').length;
+const seriousAxe = axeViolations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
+const criticalAxe = seriousAxe.length;
 let accessibility = 20;
 accessibility -= Math.min(10, criticalAxe * 2);
 accessibility -= Math.min(5, unlabeledButtons);
@@ -251,6 +256,27 @@ else if (projectedPercent >= 80) readinessBand = 'Strong Readiness';
 else if (projectedPercent >= 60) readinessBand = 'Developing Readiness';
 else if (projectedPercent >= 40) readinessBand = 'Basic Readiness';
 
+// Specific advice for the most common serious/critical axe-core rules.
+// Rules not listed here fall back to axe's own description and help page.
+const AXE_ADVICE = {
+  'color-contrast': { issue: 'Low color contrast', fix: 'Darken the text or lighten its background to reach a contrast ratio of at least 4.5:1 (3:1 for large text).' },
+  'image-alt': { issue: 'Images without alternative text', fix: 'Add concise alt text to informative images and empty alt="" to decorative ones.' },
+  'link-name': { issue: 'Links without readable text', fix: 'Give every link visible text or an aria-label that says where it goes.' },
+  'button-name': { issue: 'Buttons without readable text', fix: 'Give every button visible text or an aria-label that says what it does.' },
+  label: { issue: 'Form fields without labels', fix: 'Associate every field with a <label for="..."> or an aria-label.' },
+  'select-name': { issue: 'Dropdowns without labels', fix: 'Associate every dropdown with a <label for="..."> or an aria-label.' },
+  'html-has-lang': { issue: 'Page language not declared', fix: 'Add a lang attribute to the <html> tag, for example lang="en".' },
+  'document-title': { issue: 'Page has no title', fix: 'Add a short, descriptive <title> to the page.' },
+  'frame-title': { issue: 'Embedded frames without titles', fix: 'Add a title attribute to every iframe that describes its content.' },
+};
+const MAX_AXE_RECOMMENDATIONS = 5;
+
+// Leave out rules already covered by the P1 label checks, so one problem isn't listed twice
+const axeToRecommend = seriousAxe
+  .filter((v) => !(unlabeledInputs > 0 && ['label', 'select-name'].includes(v.id)))
+  .filter((v) => !(unlabeledButtons > 0 && v.id === 'button-name'))
+  .sort((a, b) => (b.impact === 'critical') - (a.impact === 'critical') || b.nodes - a.nodes);
+
 // Build prioritized recommendations automatically
 const recommendations = [];
 if (!isHttps) recommendations.push({ p: 'P1', issue: 'Site not served over HTTPS', fix: 'Enforce SSL/TLS across all pages and redirect HTTP to HTTPS.' });
@@ -259,9 +285,17 @@ if (unlabeledButtons > 0) recommendations.push({ p: 'P1', issue: `${unlabeledBut
 if (unlabeledInputs > 0) recommendations.push({ p: 'P1', issue: `${unlabeledInputs} form input(s) missing labels`, fix: 'Associate every input with a <label for="..."> or aria-label for reliable form completion.' });
 if (schemas.length === 0) recommendations.push({ p: 'P2', issue: 'No JSON-LD structured data found', fix: 'Implement Schema.org markup (Organization, Product, Service, or LocalBusiness).' });
 if (!sitemapRes.ok) recommendations.push({ p: 'P2', issue: 'XML Sitemap not found at /sitemap.xml', fix: 'Generate and submit a valid XML sitemap for crawler discovery.' });
-if (criticalAxe > 0) recommendations.push({ p: 'P2', issue: `${criticalAxe} serious/critical WCAG accessibility violation(s)`, fix: 'Resolve high-impact axe-core issues to improve accessibility tree clarity.' });
+const listedAxe = axeToRecommend.slice(0, MAX_AXE_RECOMMENDATIONS);
+for (const v of listedAxe) {
+  const advice = AXE_ADVICE[v.id] || { issue: v.help, fix: `Fix the affected elements by following this guide: ${v.helpUrl}` };
+  recommendations.push({ p: 'P2', issue: `${advice.issue} (${v.nodes} element${v.nodes === 1 ? '' : 's'})`, fix: advice.fix });
+}
+if (axeToRecommend.length > MAX_AXE_RECOMMENDATIONS) {
+  const extra = axeToRecommend.length - MAX_AXE_RECOMMENDATIONS;
+  recommendations.push({ p: 'P2', issue: `${extra} more serious/critical accessibility issue${extra === 1 ? '' : 's'}`, fix: 'Resolve the remaining high-impact issues found by the accessibility scan (section 3).' });
+}
 if (!llmsRes.ok) recommendations.push({ p: 'P3', issue: 'No /llms.txt index found', fix: 'Add an optional /llms.txt file summarizing core services, pricing, and policies for AI agents.' });
-if (imagesMissingAlt > 0) recommendations.push({ p: 'P3', issue: `${imagesMissingAlt} image(s) missing alt attributes`, fix: 'Add concise alt text to informative images and empty alt="" to decorative ones.' });
+if (imagesMissingAlt > 0 && !listedAxe.some((v) => v.id === 'image-alt')) recommendations.push({ p: 'P3', issue: `${imagesMissingAlt} image(s) missing alt attributes`, fix: 'Add concise alt text to informative images and empty alt="" to decorative ones.' });
 
 const reportData = {
   url: normalizedUrl,
@@ -325,9 +359,10 @@ const html = `<!DOCTYPE html>
   .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
   .card .label { font-size: 10.5px; color: #64748b; text-transform: uppercase; font-weight: 600; }
   .card .val { font-size: 20px; font-weight: 700; color: #0f172a; margin-top: 4px; }
-  h2 { font-size: 15px; color: #0f172a; border-bottom: 2px solid #e2e8f0; padding-bottom: 5px; margin: 22px 0 12px; }
+  h2 { font-size: 15px; color: #0f172a; border-bottom: 2px solid #e2e8f0; padding-bottom: 5px; margin: 22px 0 12px; break-after: avoid; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11.5px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  tr { break-inside: avoid; }
   th { background: #f1f5f9; color: #334155; font-weight: 700; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
   .badge.pass { background: #dcfce7; color: #166534; }
@@ -336,8 +371,8 @@ const html = `<!DOCTYPE html>
   .p1 { color: #b91c1c; font-weight: 700; }
   .p2 { color: #b45309; font-weight: 700; }
   .p3 { color: #1d4ed8; font-weight: 700; }
-  .screenshot { width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 8px; }
-  .page-break { page-break-before: always; }
+  .screenshot { display: block; width: 85%; border: 1px solid #cbd5e1; border-radius: 6px; margin: 8px auto 0; }
+  .keep-together { break-inside: avoid; }
   .footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 10px; color: #64748b; text-align: center; }
 </style>
 </head>
@@ -405,6 +440,7 @@ const html = `<!DOCTYPE html>
       <tr><td>Schema.org (JSON-LD)</td><td>${badge(schemas.length > 0)}</td><td>${schemas.length ? esc(schemas.join(', ')) : 'No structured data detected'}</td></tr>
     </table>
 
+    <div class="keep-together">
     <h2>3. Accessibility &amp; Agent Interaction Controls</h2>
     <table>
       <tr><th>Interaction Metric</th><th>Count</th><th>Status</th></tr>
@@ -413,13 +449,13 @@ const html = `<!DOCTYPE html>
       <tr><td>Images Missing Alt Text</td><td>${imagesMissingAlt}</td><td>${badge(imagesMissingAlt === 0)}</td></tr>
       <tr><td>WCAG 2.1 AA Violations (axe-core)</td><td>${axeViolations.length}</td><td>${badge(axeViolations.length === 0)}</td></tr>
     </table>
+    </div>
 
     ${
       axeViolations.length > 0
         ? `<table>
             <tr><th>Rule ID</th><th>Impact</th><th>Issue Description</th><th>Elements</th></tr>
             ${axeViolations
-              .slice(0, 12)
               .map(
                 (v) => `<tr>
                   <td><code>${esc(v.id)}</code></td>
@@ -432,8 +468,6 @@ const html = `<!DOCTYPE html>
           </table>`
         : ''
     }
-
-    <div class="page-break"></div>
 
     <h2>4. Prioritized Recommendations</h2>
     ${
@@ -453,11 +487,13 @@ const html = `<!DOCTYPE html>
         : '<p>No critical automated issues detected. Proceed to manual customer-journey and security testing.</p>'
     }
 
+    <div class="keep-together">
     <h2>5. Visual Snapshot (Tested Viewport)</h2>
     <img class="screenshot" src="data:image/jpeg;base64,${screenshotBase64}" alt="Website Snapshot" />
 
     <div class="footer">
-      Prepared by STALLIONi NET SOLUTIONS | AI Website Agent-Readiness Practice | Confidential Client Deliverable
+      Prepared by STALLIONi NET SOLUTIONS | AI Website Agent-Readiness Practice | Free Automated Baseline Report
+    </div>
     </div>
   </div>
 </body>
