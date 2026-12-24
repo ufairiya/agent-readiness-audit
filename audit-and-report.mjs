@@ -60,6 +60,34 @@ function checkAiBots(robotsText) {
   return results;
 }
 
+// Playwright waits for every web font before a screenshot, so one stuck font request used to
+// fail the whole audit. Fall back to a direct browser capture, then to no screenshot at all.
+async function captureScreenshot(page) {
+  try {
+    const buffer = await page.screenshot({ fullPage: false, type: 'jpeg', quality: 75, timeout: 10000 });
+    return buffer.toString('base64');
+  } catch (err) {
+    console.warn(`Screenshot failed (${err.message.split('\n')[0]}). Trying a direct capture...`);
+  }
+  let timer;
+  try {
+    const capture = async () => {
+      const cdp = await page.context().newCDPSession(page);
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 75 });
+      return data;
+    };
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timed out after 10 seconds')), 10000);
+    });
+    return await Promise.race([capture(), timeout]);
+  } catch (err) {
+    console.warn(`Direct capture failed (${err.message}). Continuing without a screenshot.`);
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 console.log(`\nRunning AI Website Agent-Readiness Audit on ${normalizedUrl}...`);
 
 const origin = new URL(normalizedUrl).origin;
@@ -144,8 +172,7 @@ try {
 
 
   // Capture screenshot for the PDF report
-  const screenshotBuffer = await page.screenshot({ fullPage: false, type: 'jpeg', quality: 75 });
-  screenshotBase64 = screenshotBuffer.toString('base64');
+  screenshotBase64 = await captureScreenshot(page);
 
   // Extract DOM & semantic metadata
   const domData = await page.evaluate(() => {
@@ -489,7 +516,11 @@ const html = `<!DOCTYPE html>
 
     <div class="keep-together">
     <h2>5. Visual Snapshot (Tested Viewport)</h2>
-    <img class="screenshot" src="data:image/jpeg;base64,${screenshotBase64}" alt="Website Snapshot" />
+    ${
+      screenshotBase64
+        ? `<img class="screenshot" src="data:image/jpeg;base64,${screenshotBase64}" alt="Website Snapshot" />`
+        : '<p>A screenshot could not be captured for this site. The other results in this report are not affected.</p>'
+    }
 
     <div class="footer">
       Prepared by STALLIONi NET SOLUTIONS | AI Website Agent-Readiness Practice | Free Automated Baseline Report
